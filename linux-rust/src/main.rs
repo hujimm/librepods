@@ -150,6 +150,24 @@ async fn async_main(
         // case so it can register when the watcher appears instead of aborting
         // the entire process during login.
         let handle = tray.assume_sni_available(true).spawn().await.unwrap();
+
+        // The window saves settings (e.g. "Use text in tray") straight to disk without
+        // telling the tray, so redraw the tray whenever the settings file changes.
+        let watch_handle = handle.clone();
+        tokio::spawn(async move {
+            let path = get_app_settings_path();
+            let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            let mut last = mtime(&path);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let now = mtime(&path);
+                if now != last {
+                    last = now;
+                    watch_handle.update(|_: &mut MyTray| {}).await;
+                }
+            }
+        });
+
         Some(handle)
     };
 
