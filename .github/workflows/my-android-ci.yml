@@ -1,0 +1,109 @@
+name: Build my/android (Signed FOSS Release)
+
+on:
+  push:
+    branches:
+      - my/android
+    paths:
+      - 'android/**'
+      - '.github/workflows/my-android-ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: build-my-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.jvmargs="-Xmx8g -XX:MaxMetaspaceSize=2g -XX:+UseParallelGC" -Dkotlin.daemon.jvm.options="-Xmx4g,-XX:+UseParallelGC" -Dorg.gradle.workers.max=4'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Accept SDK licenses and install NDK 30
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "ndk;30.0.14904198"
+
+      - name: Decode permanent release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_FILE }}
+          STORE_PASS: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_B64"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > android/release.keystore
+          cat > android/local.properties <<EOF
+          RELEASE_STORE_FILE=../release.keystore
+          RELEASE_STORE_PASSWORD=$STORE_PASS
+          RELEASE_KEY_ALIAS=$KEY_ALIAS
+          RELEASE_KEY_PASSWORD=$KEY_PASS
+          EOF
+
+      - name: Build signed FOSS Release APK
+        working-directory: android
+        run: ./gradlew assembleFossRelease
+
+      - name: Stop Gradle daemons
+        if: always()
+        working-directory: android
+        run: ./gradlew --stop || true
+
+      - name: Clean keystore files
+        if: always()
+        run: rm -f android/release.keystore android/local.properties
+
+      - name: Prepare APK artifact
+        id: meta
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          SRC_APK=$(find android/app/build/outputs/apk/foss/release -maxdepth 1 -name '*.apk' | head -n 1)
+          test -n "$SRC_APK"
+          DEST="LibrePods-my-android-${SHORT_SHA}-foss-release.apk"
+          cp "$SRC_APK" "$DEST"
+          echo "short_sha=$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          echo "apk_file=$DEST" >> "$GITHUB_OUTPUT"
+          ls -lh "$DEST"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LibrePods-my-android-${{ steps.meta.outputs.short_sha }}-foss-release
+          path: ${{ steps.meta.outputs.apk_file }}
+
+      - name: Publish pre-release tag my-android-latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: my-android-latest
+          name: LibrePods my/android (${{ steps.meta.outputs.short_sha }})
+          prerelease: true
+          make_latest: "false"
+          body: |
+            自动构建自个人维护分支 `hujimm/librepods/my/android`（commit `${{ steps.meta.outputs.short_sha }}`）。
+            使用固定 Release keystore 签名，后续更新可直接覆盖安装。
+            安装提醒：从官方版首次切换需先卸载旧版，装完后到 LSPosed 重新勾选 `com.android.bluetooth` 与 `com.android.settings` 并重启手机。
+          files: ${{ steps.meta.outputs.apk_file }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
