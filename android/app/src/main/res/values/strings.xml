@@ -477,4 +477,8 @@
     <string name="test_head_gestures">Test Head Gestures</string>
     <string name="save">Save</string>
     <string name="rename_repair_note">On Android, you may need to forget and re-pair your AirPods in Bluetooth settings for the system to show the new name.</string>
+    <string name="material_3_style">Material 3 style</string>
+    <string name="material_3_style_description">Use a flat illustration, Material 3 colors, and subtle motion</string>
+    <string name="connection_state_connected">Connected</string>
+    <string name="connection_state_ready">Ready to connect</string>
 </resources>
