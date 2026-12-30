@@ -13,11 +13,18 @@ use libpulse_binding::proplist::Proplist;
 use libpulse_binding::volume::{ChannelVolumes, Volume};
 use log::{debug, error, info, warn};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
+
+// Reconnecting AirPods creates a fresh MediaController. Keep the listener task
+// outside the controller so the replacement can stop its predecessor by MAC.
+static PLAYBACK_LISTENERS: LazyLock<StdMutex<HashMap<String, AbortHandle>>> =
+    LazyLock::new(|| StdMutex::new(HashMap::new()));
 
 /// How long to wait for the AirPods' audio card to show up in PipeWire after
 /// they connect: 12 × 500 ms.
@@ -114,14 +121,20 @@ impl MediaController {
             return;
         }
         state.playback_listener_running = true;
+        let connected_device_mac = state.connected_device_mac.clone();
         drop(state);
 
         let controller_clone = self.clone();
-        tokio::spawn(async move {
+        let mut listeners = PLAYBACK_LISTENERS.lock().unwrap();
+        if let Some(previous_listener) = listeners.remove(&connected_device_mac) {
+            previous_listener.abort();
+        }
+        let listener = tokio::spawn(async move {
             controller_clone
                 .playback_listener_loop(aacp_manager, control_tx)
                 .await;
         });
+        listeners.insert(connected_device_mac, listener.abort_handle());
     }
 
     async fn playback_listener_loop(
@@ -133,6 +146,10 @@ impl MediaController {
         )>,
     ) {
         info!("Starting playback listener loop");
+        // `is_playing` starts false, which is a placeholder rather than an
+        // observation. Record the first reading as baseline so a reconnect
+        // doesn't steal audio from another device that was already playing.
+        let mut baseline_taken = false;
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
 
@@ -145,6 +162,23 @@ impl MediaController {
             state.is_playing = is_playing;
             let local_mac = state.local_mac.clone();
             drop(state);
+
+            if !baseline_taken {
+                baseline_taken = true;
+                debug!("Recorded initial playback state ({is_playing}); not a transition");
+                continue;
+            }
+
+            // Players sometimes auto-resume after losing ownership; don't turn
+            // that into a tug of war with the device that just took over.
+            if is_playing && !was_playing {
+                let mut state = self.state.lock().await;
+                if state.i_paused_the_media {
+                    state.i_paused_the_media = false;
+                    debug!("Playback resumed after our own pause; not taking ownership");
+                    continue;
+                }
+            }
 
             if !was_playing && is_playing {
                 // Copy what is needed and release the lock: the send_* calls below
@@ -252,6 +286,15 @@ impl MediaController {
             }
         }
 
+        // No previous reading means this is the first report after connecting,
+        // not a change the wearer made; avoid hijacking audio from another device.
+        if old_in_ear_data.is_empty() {
+            debug!("First ear reading after connecting: recording baseline, not acting");
+            let mut state = self.state.lock().await;
+            state.old_in_ear_data = new_in_ear_data;
+            return;
+        }
+
         if new_has_at_least_one_in && old_all_out {
             debug!("Condition met: buds inserted, activating A2DP and checking play state");
             self.activate_a2dp_profile().await;
@@ -326,32 +369,27 @@ impl MediaController {
             return;
         }
 
-        let device_index = state.device_index;
         let mac = state.connected_device_mac.clone();
         drop(state);
 
-        let mut current_device_index = device_index;
-
-        if current_device_index.is_none() {
-            warn!("Device index not found, trying to get it.");
-            // Right after the AirPods connect, ear detection gets here before
-            // PipeWire has created their card, so give it a few seconds to appear.
-            for attempt in 0..CARD_WAIT_ATTEMPTS {
-                current_device_index = self.get_audio_device_index(&mac).await;
-                if current_device_index.is_some() {
-                    break;
-                }
-                if attempt == 0 {
-                    info!("Waiting for the AirPods' audio card to appear");
-                }
-                tokio::time::sleep(CARD_WAIT_STEP).await;
+        // The card index changes on every reconnect, so resolve it fresh by MAC
+        // and wait briefly for PipeWire to expose the card.
+        let mut current_device_index = None;
+        for attempt in 0..CARD_WAIT_ATTEMPTS {
+            current_device_index = self.get_audio_device_index(&mac).await;
+            if current_device_index.is_some() {
+                break;
             }
-            if let Some(idx) = current_device_index {
-                self.state.lock().await.device_index = Some(idx);
-            } else {
-                warn!("Could not get device index. Cannot activate A2DP profile.");
-                return;
+            if attempt == 0 {
+                info!("Waiting for the AirPods' audio card to appear");
             }
+            tokio::time::sleep(CARD_WAIT_STEP).await;
+        }
+        if let Some(idx) = current_device_index {
+            self.state.lock().await.device_index = Some(idx);
+        } else {
+            warn!("Could not get device index. Cannot activate A2DP profile.");
+            return;
         }
 
         // If the card is already on an A2DP profile, leave it alone. Switching
@@ -367,18 +405,39 @@ impl MediaController {
             return;
         }
 
-        if !self.is_a2dp_profile_available().await {
+        let mut a2dp_available = self.is_a2dp_profile_available().await;
+        if !a2dp_available {
+            // Give a freshly connected card a moment to enumerate a2dp-sink profiles
+            // before restarting WirePlumber.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Some(idx) = self.get_audio_device_index(&mac).await {
+                self.state.lock().await.device_index = Some(idx);
+            }
+            a2dp_available = self.is_a2dp_profile_available().await;
+        }
+
+        if !a2dp_available {
             warn!("A2DP profile not available, attempting to restart WirePlumber");
             if self.restart_wire_plumber().await {
-                let mut state = self.state.lock().await;
-                state.device_index = self
-                    .get_audio_device_index(&state.connected_device_mac)
-                    .await;
-                debug!(
-                    "Updated device_index after WirePlumber restart: {:?}",
-                    state.device_index
-                );
-                if !self.is_a2dp_profile_available().await {
+                let mac = self.state.lock().await.connected_device_mac.clone();
+                let mut ready = false;
+                for attempt in 1..=5u64 {
+                    if let Some(idx) = self.get_audio_device_index(&mac).await {
+                        self.state.lock().await.device_index = Some(idx);
+                        if self.is_a2dp_profile_available().await {
+                            ready = true;
+                            break;
+                        }
+                    }
+                    if attempt < 5 {
+                        debug!(
+                            "A2DP profile still not ready after WirePlumber restart \
+                             (attempt {attempt}/5), retrying"
+                        );
+                        tokio::time::sleep(Duration::from_secs(attempt)).await;
+                    }
+                }
+                if !ready {
                     error!("A2DP profile still not available after WirePlumber restart");
                     return;
                 }
@@ -468,6 +527,8 @@ impl MediaController {
 
     pub async fn pause_all_media(&self) {
         debug!("Pausing all media (without tracking for resume)");
+
+        self.state.lock().await.i_paused_the_media = true;
 
         let paused_count = tokio::task::spawn_blocking(|| {
             let conn = match Connection::new_session() {
