@@ -75,6 +75,7 @@ pub struct App {
     device_type_state: combo_box::State<DeviceType>,
     selected_device_type: Option<DeviceType>,
     tray_text_mode: bool,
+    tray_text_theme_color: bool,
     stem_control: bool,
     prefer_aac: bool,
 }
@@ -108,6 +109,7 @@ pub enum Message {
     CancelAddDevice,
     StateChanged(String, DeviceState),
     TrayTextModeChanged(bool), // yes, I know I should add all settings to a struct, but I'm lazy
+    TrayTextThemeColorChanged(bool),
     StemControlChanged(bool),
     PreferAacChanged(bool),
 }
@@ -162,6 +164,11 @@ impl App {
             .clone()
             .and_then(|v| v.get("tray_text_mode").cloned())
             .and_then(|ttm| serde_json::from_value(ttm).ok())
+            .unwrap_or(false);
+        let tray_text_theme_color = settings
+            .clone()
+            .and_then(|v| v.get("tray_text_theme_color").cloned())
+            .and_then(|ttc| serde_json::from_value(ttc).ok())
             .unwrap_or(false);
         let stem_control = settings
             .clone()
@@ -223,6 +230,7 @@ impl App {
                 selected_device_type: None,
                 device_managers,
                 tray_text_mode,
+                tray_text_theme_color,
                 stem_control,
                 prefer_aac,
             },
@@ -260,6 +268,7 @@ impl App {
                 let settings = serde_json::json!({
                     "theme": self.selected_theme,
                     "tray_text_mode": self.tray_text_mode,
+                    "tray_text_theme_color": self.tray_text_theme_color,
                     "stem_control": self.stem_control,
                     "prefer_aac": self.prefer_aac,
                 });
@@ -655,6 +664,28 @@ impl App {
                 let settings = serde_json::json!({
                     "theme": self.selected_theme,
                     "tray_text_mode": self.tray_text_mode,
+                    "tray_text_theme_color": self.tray_text_theme_color,
+                    "stem_control": self.stem_control,
+                    "prefer_aac": self.prefer_aac,
+                });
+                debug!(
+                    "Writing settings to {}: {}",
+                    app_settings_path.to_str().unwrap(),
+                    settings
+                );
+                if let Some(parent) = app_settings_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(app_settings_path, settings.to_string()).ok();
+                Task::none()
+            }
+            Message::TrayTextThemeColorChanged(is_enabled) => {
+                self.tray_text_theme_color = is_enabled;
+                let app_settings_path = get_app_settings_path();
+                let settings = serde_json::json!({
+                    "theme": self.selected_theme,
+                    "tray_text_mode": self.tray_text_mode,
+                    "tray_text_theme_color": self.tray_text_theme_color,
                     "stem_control": self.stem_control,
                     "prefer_aac": self.prefer_aac,
                 });
@@ -675,6 +706,7 @@ impl App {
                 let settings = serde_json::json!({
                     "theme": self.selected_theme,
                     "tray_text_mode": self.tray_text_mode,
+                    "tray_text_theme_color": self.tray_text_theme_color,
                     "stem_control": self.stem_control,
                     "prefer_aac": self.prefer_aac,
                 });
@@ -695,6 +727,7 @@ impl App {
                 let settings = serde_json::json!({
                     "theme": self.selected_theme,
                     "tray_text_mode": self.tray_text_mode,
+                    "tray_text_theme_color": self.tray_text_theme_color,
                     "stem_control": self.stem_control,
                     "prefer_aac": self.prefer_aac,
                 });
@@ -1020,6 +1053,46 @@ impl App {
                                         )
                                     .align_y(Center);
 
+                            let tray_text_theme_color_toggle = container(
+                                row![
+                                    column![
+                                        text("Use theme color for tray text").size(16),
+                                        text("Dark text when the system theme is light. Leave off if your panel is always dark.").size(12).style(
+                                            |theme: &Theme| {
+                                                let mut style = text::Style::default();
+                                                style.color = Some(theme.palette().text.scale_alpha(0.7));
+                                                style
+                                            }
+                                        ).width(Length::Fill)
+                                    ].width(Length::Fill),
+                                    toggler(self.tray_text_theme_color)
+                                        .on_toggle(move |is_enabled| {
+                                            Message::TrayTextThemeColorChanged(is_enabled)
+                                        })
+                                    .spacing(0)
+                                    .size(20)
+                                    ]
+                                        .align_y(Center)
+                                        .spacing(12)
+                                    )
+                                        .padding(Padding{
+                                            top: 5.0,
+                                            bottom: 5.0,
+                                            left: 18.0,
+                                            right: 18.0,
+                                        })
+                                        .style(
+                                            |theme: &Theme| {
+                                                let mut style = container::Style::default();
+                                                style.background = Some(Background::Color(theme.palette().primary.scale_alpha(0.1)));
+                                                let mut border = Border::default();
+                                                border.color = theme.palette().primary.scale_alpha(0.5);
+                                                style.border = border.rounded(16);
+                                                style
+                                            }
+                                        )
+                                    .align_y(Center);
+
                             let appearance_settings_col = column![
                                 container(
                                     text("Appearance").size(20).style(
@@ -1216,6 +1289,8 @@ impl App {
                                     appearance_settings_col,
                                     Space::new().height(Length::from(20)),
                                     tray_text_mode_toggle,
+                                    Space::new().height(Length::from(12)),
+                                    tray_text_theme_color_toggle,
                                     Space::new().height(Length::from(20)),
                                     controls_settings_col,
                                 ]
