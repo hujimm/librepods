@@ -748,7 +748,7 @@ impl AACPManager {
                     }
                 }
                 strings.remove(0);
-                let info = AirPodsInformation {
+                let mut info = AirPodsInformation {
                     name: strings.first().cloned().unwrap_or_default(),
                     model_number: strings.get(1).cloned().unwrap_or_default(),
                     manufacturer: strings.get(2).cloned().unwrap_or_default(),
@@ -769,6 +769,17 @@ impl AACPManager {
                 if let Some(mac) = state.airpods_mac
                     && let Some(device_data) = state.devices.get_mut(&mac.to_string())
                 {
+                    // INFORMATION arrives after PROXIMITY_KEYS_RSP and carries no LE keys;
+                    // preserve previously received keys instead of wiping them.
+                    if let Some(DeviceInformation::AirPods(old)) = device_data.information.as_ref()
+                    {
+                        if !old.le_keys.irk.is_empty() {
+                            info.le_keys.irk = old.le_keys.irk.clone();
+                        }
+                        if !old.le_keys.enc_key.is_empty() {
+                            info.le_keys.enc_key = old.le_keys.enc_key.clone();
+                        }
+                    }
                     device_data.name = info.name.clone();
                     device_data.information = Some(DeviceInformation::AirPods(info.clone()));
                 }
@@ -840,25 +851,39 @@ impl AACPManager {
                                 type_: DeviceType::AirPods,
                                 information: None,
                             });
-                        match kt {
-                            ProximityKeyType::Irk => match device_data.information.as_mut() {
-                                Some(DeviceInformation::AirPods(info)) => {
+                        // PROXIMITY_KEYS_RSP often arrives before INFORMATION, so initialize
+                        // a stub AirPodsInformation instead of dropping the keys.
+                        if !matches!(device_data.information, Some(DeviceInformation::AirPods(_))) {
+                            device_data.information =
+                                Some(DeviceInformation::AirPods(AirPodsInformation {
+                                    name: device_data.name.clone(),
+                                    model_number: String::new(),
+                                    manufacturer: String::new(),
+                                    serial_number: String::new(),
+                                    version1: String::new(),
+                                    version2: String::new(),
+                                    hardware_revision: String::new(),
+                                    updater_identifier: String::new(),
+                                    left_serial_number: String::new(),
+                                    right_serial_number: String::new(),
+                                    version3: String::new(),
+                                    le_keys: AirPodsLEKeys {
+                                        irk: String::new(),
+                                        enc_key: String::new(),
+                                    },
+                                }));
+                        }
+                        if let Some(DeviceInformation::AirPods(info)) =
+                            device_data.information.as_mut()
+                        {
+                            match kt {
+                                ProximityKeyType::Irk => {
                                     info.le_keys.irk = hex::encode(key_data);
                                 }
-                                _ => {
-                                    error!("Device information is not AirPods for adding LE IRK.");
-                                }
-                            },
-                            ProximityKeyType::EncKey => match device_data.information.as_mut() {
-                                Some(DeviceInformation::AirPods(info)) => {
+                                ProximityKeyType::EncKey => {
                                     info.le_keys.enc_key = hex::encode(key_data);
                                 }
-                                _ => {
-                                    error!(
-                                        "Device information is not AirPods for adding LE encryption key."
-                                    );
-                                }
-                            },
+                            }
                         }
                     }
                 }
