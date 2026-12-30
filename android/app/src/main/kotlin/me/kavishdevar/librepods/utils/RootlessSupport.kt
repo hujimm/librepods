@@ -29,11 +29,11 @@ fun isSupported(sharedPreferences: SharedPreferences): Boolean {
     if (isBypassFlagActive) return true
 
     val isPixel = Build.MANUFACTURER.lowercase() == "google"
-    val isOppoFamily = Build.MANUFACTURER.lowercase() in listOf("oneplus", "oppo", "realme")
+    val isSupportedAndroid16Vendor = Build.MANUFACTURER.lowercase() in listOf("oneplus", "oppo", "realme", "vivo", "iqoo")
 
     if (isPixel && Build.VERSION.SDK_INT == 36) {
         return Build.ID.startsWith("CP1A")
-    } else if (isOppoFamily) {
+    } else if (isSupportedAndroid16Vendor) {
         return Build.VERSION.SDK_INT >= 36
     }
     return false
