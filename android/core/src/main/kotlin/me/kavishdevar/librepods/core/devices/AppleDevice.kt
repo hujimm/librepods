@@ -169,7 +169,7 @@ class AppleDevice(
         return success
     }
 
-    override fun disconnect() {
+    override fun disconnect(disconnectBluetooth: Boolean) {
         _state.update {
             it.copy(
                 lastDisconnected = System.currentTimeMillis()
@@ -182,7 +182,7 @@ class AppleDevice(
         aacp.disconnect()
         att.stop()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
+        if (disconnectBluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
             try {
                 bluetoothDevice.disconnect()
             } catch (e: Exception) {
@@ -453,6 +453,7 @@ class AppleDevice(
     }
 
     // AACPManager sets hrmActive true when a valid reading is received
+    @Synchronized
     fun startHr(): Boolean {
         val success = aacp.setSensorServiceReportInterval(
             sensorServiceType = if ((metadata.value.firmwareMajor ?: 8) >= 9) SensorServiceType.HEARTRATE_COMMAND else SensorServiceType.HEARTRATE,
@@ -461,12 +462,15 @@ class AppleDevice(
         if (success) {
             _state.update {
                 it.copy(
-                    hrmState = BuddyState.WAITING
+                    hrmState = BuddyState.WAITING,
+                    currentHeartRate = null
                 )
             }
         }
         return success
     }
+
+    @Synchronized
     fun stopHr(): Boolean {
         val success = aacp.setSensorServiceReportInterval(
             sensorServiceType = if ((metadata.value.firmwareMajor ?: 8) >= 9) SensorServiceType.HEARTRATE_COMMAND else SensorServiceType.HEARTRATE,
