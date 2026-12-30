@@ -106,6 +106,9 @@ impl ksni::Tray for MyTray {
             description: format!("{} {} {}", l, r, c),
         }
     }
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.open_window();
+    }
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         // Some models (e.g. AirPods Pro 3) never report AllowOffOption but accept Off
@@ -134,11 +137,7 @@ impl ksni::Tray for MyTray {
             StandardItem {
                 label: "Open Window".into(),
                 icon_name: "window-new".into(),
-                activate: Box::new(|this: &mut Self| {
-                    if let Some(tx) = &this.ui_tx {
-                        let _ = tx.send(BluetoothUIMessage::OpenWindow);
-                    }
-                }),
+                activate: Box::new(|this: &mut Self| this.open_window()),
                 ..Default::default()
             }
             .into(),
@@ -299,5 +298,13 @@ fn generate_icon(text: &str, text_mode: bool, charging: bool) -> Icon {
         width: width as i32,
         height: height as i32,
         data,
+    }
+}
+
+impl MyTray {
+    fn open_window(&self) {
+        if let Some(tx) = &self.ui_tx {
+            let _ = tx.send(BluetoothUIMessage::OpenWindow);
+        }
     }
 }
