@@ -481,4 +481,13 @@
     <string name="material_3_style_description">Use a flat illustration, Material 3 colors, and subtle motion</string>
     <string name="connection_state_connected">Connected</string>
     <string name="connection_state_ready">Ready to connect</string>
+    <string name="heart_rate_history">History</string>
+    <string name="hr_range_30m">30m</string>
+    <string name="hr_range_1h">1h</string>
+    <string name="hr_range_today">Today</string>
+    <string name="hr_range_7d">7d</string>
+    <string name="hr_stat_min">Min</string>
+    <string name="hr_stat_avg">Avg</string>
+    <string name="hr_stat_max">Max</string>
+    <string name="hr_sample_count">%1$d samples</string>
 </resources>

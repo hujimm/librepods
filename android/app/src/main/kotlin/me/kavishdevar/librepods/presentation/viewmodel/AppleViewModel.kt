@@ -20,14 +20,18 @@ package me.kavishdevar.librepods.presentation.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.kavishdevar.librepods.billing.BillingManager
 import me.kavishdevar.librepods.core.bluetooth.aacp.types.ControlCommandIdentifier
 import me.kavishdevar.librepods.core.bluetooth.att.ATTHandle
@@ -78,17 +82,27 @@ class AppleViewModel(
 
     private val _heartRateRange = MutableStateFlow<ClosedRange<Long>?>(null)
 
-    private val heartRateSamples: Flow<List<HeartRateSample>> = _heartRateRange
-        .transformLatest { range ->
-            if (range == null) {
-                emit(emptyList())
-            } else {
-                val startInstant = Instant.fromEpochMilliseconds(range.start)
-                val endInstant = Instant.fromEpochMilliseconds(range.endInclusive)
-                val samples = heartRateRepository.get(startInstant, endInstant)
-                emit(samples)
+    private val heartRateSamples: Flow<List<HeartRateSample>> = combine(
+        _heartRateRange,
+        device.state.map { it.currentHeartRate?.timestamp }.distinctUntilChanged()
+    ) { range, latestTimestamp ->
+        range to latestTimestamp
+    }.transformLatest { (range, latestTimestamp) ->
+        if (range == null) {
+            emit(emptyList())
+        } else {
+            val startInstant = Instant.fromEpochMilliseconds(range.start)
+            val effectiveEndMs = maxOf(
+                range.endInclusive,
+                (latestTimestamp?.toEpochMilliseconds() ?: 0L) + 1_000L
+            )
+            val endInstant = Instant.fromEpochMilliseconds(effectiveEndMs)
+            val samples = withContext(Dispatchers.IO) {
+                heartRateRepository.get(startInstant, endInstant)
             }
+            emit(samples)
         }
+    }
 
     private val deviceDetails = combine(
         device.state,
