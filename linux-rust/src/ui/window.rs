@@ -268,6 +268,9 @@ impl App {
                     app_settings_path.to_str().unwrap(),
                     settings
                 );
+                if let Some(parent) = app_settings_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 std::fs::write(app_settings_path, settings.to_string()).ok();
                 Task::none()
             }
@@ -327,7 +330,19 @@ impl App {
                                     error!("Deserialization failed: {}", e);
                                     HashMap::new()
                                 });
-                            devices_list.get(&mac).map(|d| d.type_.clone())
+                            devices_list.get(&mac).map(|d| d.type_.clone()).or_else(|| {
+                                // On first launch devices.json may not be written yet when
+                                // DeviceConnected fires; fall back to the active manager type.
+                                let device_managers = self.device_managers.blocking_read();
+                                let manager = device_managers.get(&mac)?;
+                                if manager.get_aacp().is_some() {
+                                    Some(DeviceType::AirPods)
+                                } else if manager.get_att().is_some() {
+                                    Some(DeviceType::Nothing)
+                                } else {
+                                    None
+                                }
+                            })
                         };
                         match type_ {
                             Some(DeviceType::AirPods) => {
@@ -648,6 +663,9 @@ impl App {
                     app_settings_path.to_str().unwrap(),
                     settings
                 );
+                if let Some(parent) = app_settings_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 std::fs::write(app_settings_path, settings.to_string()).ok();
                 Task::none()
             }
@@ -665,6 +683,9 @@ impl App {
                     app_settings_path.to_str().unwrap(),
                     settings
                 );
+                if let Some(parent) = app_settings_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 std::fs::write(app_settings_path, settings.to_string()).ok();
                 Task::none()
             }
@@ -682,6 +703,9 @@ impl App {
                     app_settings_path.to_str().unwrap(),
                     settings
                 );
+                if let Some(parent) = app_settings_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
                 std::fs::write(app_settings_path, settings.to_string()).ok();
                 Task::none()
             }
