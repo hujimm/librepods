@@ -58,7 +58,7 @@ android {
 }
 
 dependencies {
-    testImplementation("junit:junit:4.13.2")
+    testImplementation(libs.junit)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.serialization.cbor)
     implementation(libs.protobuf.kotlin)
