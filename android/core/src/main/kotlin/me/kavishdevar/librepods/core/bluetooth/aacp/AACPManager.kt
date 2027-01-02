@@ -72,6 +72,7 @@ class AACPManager(private val device: AppleDevice) {
     private val macParts = device.macAddress.value.split(":")
     private val TAG = "AACPManager[${macParts[0]}:${macParts[1]}:${macParts[2]}]"
 
+    @Volatile
     private var socket: BluetoothSocket? = null
 
     private var readerJob: Job? = null
@@ -129,54 +130,54 @@ class AACPManager(private val device: AppleDevice) {
 
     fun setHeartRateEnabled(enabled: Boolean): Boolean = heartRateSession?.setEnabled(enabled) ?: false
 
-    private suspend fun sendDelayedInitPackets() {
-        socket?.let {
-            while (!it.isConnected) {
-                Log.i(TAG, "waiting for connection...")
-                delay(500.milliseconds)
-            }
+    private suspend fun BluetoothSocket.sendDelayedInitPackets() {
+        if (ownsSocket(this) && isConnected) {
             Log.i(TAG, "initializing connection")
 
             connectService4()
             delay(200.milliseconds)
+            if (!ownsSocket(this)) return
             sendSourceFeatureCapabilities()
             delay(200.milliseconds)
+            if (!ownsSocket(this)) return
             sendNotificationRequest()
             delay(200.milliseconds)
+            if (!ownsSocket(this)) return
             sendCountryCode()
             delay(200.milliseconds)
+            if (!ownsSocket(this)) return
             sendRequestMagicKeys((MagicKeyType.IRK.value + MagicKeyType.ENC_KEY.value).toByte())
             delay(200.milliseconds)
+            if (!ownsSocket(this)) return
             heartRateSession?.requestDescriptors()
-        } ?: run {
-            Log.e(TAG, "socket is null after creation")
         }
     }
 
-    fun connect(): Boolean {
-        if (socket != null && socket!!.isConnected) {
-            Log.i(TAG, "Already connected")
-            return true
-        }
-        try {
-            socket = device.createSocket(ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"),  4097)
+    internal fun ownsSocket(channel: BluetoothSocket) = socket === channel
+
+    internal fun prepareSocket(): BluetoothSocket? {
+        return try {
+            device.createSocket(ParcelUuid.fromString("74ec2172-0bad-4d01-8f77-997b2be0722a"), 4097)
+                .also { socket = it }
         } catch (e: Exception) {
             Log.e(TAG, "failed to create socket", e)
-            return false
+            null
         }
+    }
 
-        socket?.let { socket ->
+    internal fun connect(socket: BluetoothSocket): Boolean {
+        socket.run {
             try {
                 Log.i(TAG, "connecting...")
                 socket.connect()
             } catch (e: Exception) {
                 Log.e(TAG, "failed to connect", e)
+                runCatching { socket.close() }
                 return false
             }
 
-            if (socket.isConnected) {
-                Log.i(TAG, "connected!")
-            }
+            if (!ownsSocket(socket) || !socket.isConnected) return false
+            Log.i(TAG, "connected!")
 
             sensorFrames.reset()
             heartRateSession?.close()
@@ -184,9 +185,9 @@ class AACPManager(private val device: AppleDevice) {
 
             initJob?.cancel()
             initJob = CoroutineScope(Dispatchers.IO).launch {
-                sendDelayedInitPackets()
+                socket.sendDelayedInitPackets()
                 delay(3.seconds) // just android stuff ig
-                sendDelayedInitPackets()
+                socket.sendDelayedInitPackets()
             }
 
             // Cancel any reader left over from a previous socket before starting a new one,
@@ -196,7 +197,7 @@ class AACPManager(private val device: AppleDevice) {
                 Log.i(TAG, "starting to read data...")
 
                 try {
-                    while (socket.isConnected) {
+                    while (ownsSocket(socket) && socket.isConnected) {
                         // Sensor descriptor announcements are larger than 1 KiB.
                         val buffer = ByteArray(65_535)
 
@@ -221,7 +222,7 @@ class AACPManager(private val device: AppleDevice) {
                         if (bytesRead > 0) {
                             val data = buffer.copyOfRange(0, bytesRead)
                             try {
-                                processPacket(data)
+                                if (ownsSocket(socket)) processPacket(data)
                             } catch (e: Exception) {
                                 // A bad packet should not take the connection down.
                                 Log.e(TAG, "Error processing received packet: ${e.message}")
@@ -233,8 +234,6 @@ class AACPManager(private val device: AppleDevice) {
                     Log.i(TAG, "stopped reading data")
                 }
             }
-        } ?: run {
-            Log.e(TAG, "socket is null after creation")
         }
         return true
     }

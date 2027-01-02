@@ -103,7 +103,10 @@ class AppleDevice(
     // should use applestate.state which gives the actual state from proximity instead of creating our own ConnectionSTate.AVAILABLE... well
     internal fun updateConnectionState(
         connectionState: ConnectionState
-    ) = _connectionState.update { connectionState }
+    ) = _connectionState.update { current ->
+        // A late BLE callback must not overwrite an in-flight connection.
+        if (current == ConnectionState.DISCONNECTED || current == ConnectionState.AVAILABLE) connectionState else current
+    }
 
     internal inline fun updateState(
         transform: (AppleState) -> AppleState
@@ -133,6 +136,7 @@ class AppleDevice(
 
     val aacp = AACPManager(this)
     val att = ATTManager(this)
+    private var attInitJob: Job? = null
 
 
     // ik, probably wrong place. TODO
@@ -146,40 +150,45 @@ class AppleDevice(
                 name = bluetoothDevice.alias ?: bluetoothDevice.name ?: "Unknown"
             )
         }
-
-        if (currentState == ConnectionState.AVAILABLE) {
-            connect()
-        }
     }
 
     override fun connect(): Boolean {
-        _connectionState.update {
-            ConnectionState.CONNECTING
+        val socket = synchronized(aacp) {
+            val state = _connectionState.value
+            if (state != ConnectionState.DISCONNECTED && state != ConnectionState.AVAILABLE) {
+                return state == ConnectionState.CONNECTED
+            }
+            val channel = aacp.prepareSocket()
+            _connectionState.value = if (channel == null) ConnectionState.DISCONNECTED else ConnectionState.CONNECTING
+            channel ?: return false
         }
 
-        val success = aacp.connect()
-
-        _connectionState.update {
-            if (success) ConnectionState.CONNECTED else ConnectionState.DISCONNECTED
+        // A disconnect must be able to close the socket while connect() blocks.
+        val success = aacp.connect(socket)
+        synchronized(aacp) {
+            if (!aacp.ownsSocket(socket) || _connectionState.value != ConnectionState.CONNECTING) return false
+            _connectionState.value = if (success) ConnectionState.CONNECTED else ConnectionState.DISCONNECTED
+            if (!success) return false
+            _connectionNumber.update { it + 1 }
         }
-        _connectionNumber.update {
-            it + 1
-        }
 
-        return success
+        return true
     }
 
     override fun disconnect(disconnectBluetooth: Boolean) {
+        synchronized(aacp) {
+            if (_connectionState.value == ConnectionState.DISCONNECTING) return
+            _connectionState.value = ConnectionState.DISCONNECTING
+        }
         _state.update {
             it.copy(
                 lastDisconnected = System.currentTimeMillis()
             )
         }
-        _connectionState.update {
-            ConnectionState.DISCONNECTING
-        }
 
         aacp.disconnect()
+        attInitJob?.cancel()
+        attInitJob = null
         att.stop()
 
         if (disconnectBluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
@@ -277,11 +286,18 @@ class AppleDevice(
      * Apple's vendor ID, so call this only with the vendor ID hook enabled.
      */
     fun startATT() {
+        attInitJob?.cancel()
         att.start()
-        CoroutineScope(Dispatchers.IO).launch {
+        attInitJob = CoroutineScope(Dispatchers.IO).launch {
+            // 避开连上后前 2.5s 的 HFP/A2DP/SDP 与耳机首轮 ATT 协商窗口，防止 3 次开关 PSM 0x1F 撞翻握手
+            delay(2500.milliseconds)
+            if (_connectionState.value != ConnectionState.CONNECTED) return@launch
             val loudSoundReduction = readATTCharacteristic(ATTHandle.LOUD_SOUND_REDUCTION)
+            if (_connectionState.value != ConnectionState.CONNECTED) return@launch
             val transparency = readATTCharacteristic(ATTHandle.TRANSPARENCY)
+            if (_connectionState.value != ConnectionState.CONNECTED) return@launch
             val hearingAid = readATTCharacteristic(ATTHandle.HEARING_AID)
+            if (_connectionState.value != ConnectionState.CONNECTED) return@launch
             _state.update {
                 it.copy(
                     loudSoundReductionEnabled = loudSoundReduction?.getOrNull(0)?.toInt() == 1,
