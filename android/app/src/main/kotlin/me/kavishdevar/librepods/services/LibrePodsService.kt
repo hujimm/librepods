@@ -715,8 +715,11 @@ class LibrePodsService: Service() {
     fun observeAppleState(device: AppleDevice) {
         serviceCoroutineScope.launch {
             var previousState = device.state.value
+            var cardShown = false
 
             device.state.collect { state ->
+                // Charging can change between reports while the lid stays open.
+                if (!state.reportedLidOpen) cardShown = false
                 val deviceSettings = device.settings.value
 
                 if (state.aacpPackets != previousState.aacpPackets) {
@@ -742,7 +745,11 @@ class LibrePodsService: Service() {
                     }
 
                     state.caseLidOpen != previousState.caseLidOpen -> {
-                        if (state.caseLidOpen) {
+                        if (state.caseLidOpen && deviceSettings.showBottomSheetPopup) {
+                            if (cardShown) {
+                                previousState = state
+                                return@collect
+                            }
                             if (appDataRepository.settings.value.proximityCardSettings.requireBothBudsInCase) {
                                 val leftInCase = state.componentState.find { it.component == DeviceComponent.LEFT }?.status == ComponentStatus.IN_CASE ||
                                     state.battery.find { it.component == BatteryComponent.LEFT }?.status == BatteryStatus.CHARGING ||
@@ -753,6 +760,7 @@ class LibrePodsService: Service() {
                                     state.battery.find { it.component == BatteryComponent.RIGHT }?.status == BatteryStatus.OPTIMIZED_CHARGING
 
                                 if (leftInCase && rightInCase) {
+                                    cardShown = true
                                     proximityCardWindow.show(
                                         name = device.metadata.value.name,
                                         batteries = state.battery,
@@ -764,6 +772,7 @@ class LibrePodsService: Service() {
                                     )
                                 } else proximityCardWindow.close()
                             } else {
+                                cardShown = true
                                 proximityCardWindow.show(
                                     name = device.metadata.value.name,
                                     batteries = state.battery,

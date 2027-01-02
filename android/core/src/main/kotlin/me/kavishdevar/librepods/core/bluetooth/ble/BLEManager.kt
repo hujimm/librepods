@@ -31,6 +31,7 @@ import me.kavishdevar.librepods.core.devices.DeviceComponent
 import me.kavishdevar.librepods.core.devices.DeviceComponentState
 import me.kavishdevar.librepods.core.devices.format
 import me.kavishdevar.librepods.core.devices.hasSameState
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlin.time.Duration.Companion.milliseconds
@@ -58,6 +59,7 @@ class BLEManager(
     }
 
     private val rpasByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
+    private val lastLidTimestamp = ConcurrentHashMap<MacAddress, Long>()
     private val caseAddressByPublicMac = mutableMapOf<MacAddress, MutableSet<MacAddress>>()
     private val rejectedRandomMac = mutableSetOf<MacAddress>()
 
@@ -213,7 +215,7 @@ class BLEManager(
 
         val deviceMac = resolveDeviceMac(macAddress)
         if (deviceMac != null) {
-            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData)
+            handleResolvedAppleBudsAdvertisement(deviceMac, manufacturerData, result.timestampNanos)
             return
         }
 
@@ -250,8 +252,10 @@ class BLEManager(
     @Suppress("unused", "UnusedVariable")
     private fun handleResolvedAppleBudsAdvertisement(
         publicMac: MacAddress,
-        data: ByteArray
+        data: ByteArray,
+        timestampNanos: Long
     ) {
+        if (timestampNanos > 0 && timestampNanos < (lastLidTimestamp[publicMac] ?: 0L)) return
         lastSeenMap[publicMac] = System.currentTimeMillis()
         val encrypted = data.copyOfRange(data.size - 16, data.size)
 
@@ -312,7 +316,8 @@ class BLEManager(
         }
 
         val caseCanBeOpen = (!isLeftInEar || !isRightInEar) && batteries.any { it.status == BatteryStatus.CHARGING || it.status == BatteryStatus.OPTIMIZED_CHARGING }
-        val lidOpen = ((lid shr 3) and 0x01) == 0 && caseCanBeOpen
+        val reportedOpen = (lid and 8) == 0
+        val lidOpen = reportedOpen && caseCanBeOpen
 
         val device = (getDevices()[publicMac] as? AppleDevice)
 
@@ -359,10 +364,16 @@ class BLEManager(
                 Log.d(TAG, "state changed for ${device.macAddress.toRedactedString()}: $state, sources: $sourceCount")
             }
 
-            if (previousState.caseLidOpen != lidOpen) {
+            // Both buds can report opposite lid states at the same scan timestamp.
+            val freshLid = timestampNanos > (lastLidTimestamp[publicMac] ?: 0L)
+            if (freshLid) lastLidTimestamp[publicMac] = timestampNanos
+            if ((timestampNanos <= 0L || freshLid) &&
+                (previousState.caseLidOpen != lidOpen || previousState.reportedLidOpen != reportedOpen)
+            ) {
                 device.updateState {
                     it.copy(
-                        caseLidOpen = lidOpen
+                        caseLidOpen = lidOpen,
+                        reportedLidOpen = reportedOpen
                     )
                 }
                 Log.d(TAG, "case lid open changed for ${device.macAddress.toRedactedString()}: $lidOpen")
